@@ -71,6 +71,45 @@ Return only the final spoken instruction."""
     return prompt
 
 
+def build_direct_guide_prompt(memory):
+    goal = str(memory.get("user_goal") or "").strip()
+
+    return f"""
+You are a visual surroundings assistant for blind
+and visually impaired users.
+
+Analyze the CURRENT camera image directly.
+
+User focus: {goal or "General surroundings"}
+
+TASK:
+Identify the most relevant visible objects and
+potential obstacles around the camera.
+
+RULES:
+- Prioritize obstacles and objects relevant to movement.
+- Mention only 1 to 3 important objects.
+- Describe their position: left, center, or right.
+- Use one short English sentence, maximum 15 words.
+- Do not repeat unnecessary details.
+- Do not estimate distances.
+- Do not claim that the path is safe.
+- Do not give walking or turning instructions.
+- Never invent objects or hazards.
+- If uncertain, say:
+  "I cannot identify the surroundings clearly."
+- No explanations or introductions.
+
+EXAMPLES:
+"Chair in the center. Person on the left."
+"Table ahead, slightly right."
+"Door on the left. Chair in front."
+
+Return only the spoken description.
+""".strip()
+
+
+
 @guide_bp.post("/guide/reason")
 def guide_reason():
     data = request.get_json(silent=True)
