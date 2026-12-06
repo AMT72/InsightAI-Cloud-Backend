@@ -135,12 +135,18 @@ def guide_reason():
         return jsonify(error="OpenRouter key not configured"), 503
 
     try:
-        prompt = build_guide_prompt(scene, memory)
+        direct_mode = data.get("direct_mode") is True
+
+prompt = (
+    build_direct_guide_prompt(memory)
+    if direct_mode
+    else build_guide_prompt(scene, memory)
+)
 
         client = OpenAI(
             api_key=api_key,
             base_url="https://openrouter.ai/api/v1",
-            timeout=55.0,
+            timeout=7.0 if direct_mode else 55.0,
             max_retries=0,
         )
 
