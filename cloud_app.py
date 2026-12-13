@@ -10,8 +10,9 @@ import logging
 import os
 import threading
 import uuid
+import time
 from concurrent.futures import ThreadPoolExecutor
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, g, has_request_context
 from flask_sock import Sock
 from groq import Groq
 from PIL import Image
@@ -73,7 +74,27 @@ def health():
                                 'error':'' if ready else 'GROQ_API_KEY is missing'},
                    guide_available=bool(os.getenv('OPENROUTER_API_KEY'))), 200 if ready else 503
 
+@app.before_request
+def metrics_begin():
+    if request.path in ('/analyze', '/guide/reason'):
+        g.metrics_start = time.perf_counter()
+        g.metrics = {'request_id': uuid.uuid4().hex, 'endpoint': request.path}
+
+@app.after_request
+def metrics_end(response):
+    if hasattr(g, 'metrics_start'):
+        metrics = dict(g.metrics, server_ms=round((time.perf_counter()-g.metrics_start)*1000, 2), http_status=response.status_code)
+        logging.info('INSIGHT_METRICS %s', json.dumps(metrics))
+        response.headers['X-Insight-Server-Ms'] = str(metrics['server_ms'])
+        if 'model_ms' in metrics:
+            response.headers['X-Insight-Model-Ms'] = str(metrics['model_ms'])
+        if 'preprocess_ms' in metrics:
+            response.headers['X-Insight-Preprocess-Ms'] = str(metrics['preprocess_ms'])
+        response.headers['X-Insight-Request-Id'] = metrics['request_id']
+    return response
+
 def analyze(mode, frame, question=''):
+    preprocessing_start = time.perf_counter()
     if mode not in ('read','ask'):
         raise ValueError('Unsupported mode')
     if not frame:
@@ -126,6 +147,9 @@ def analyze(mode, frame, question=''):
 
         token_limit = 128
 
+    if has_request_context() and hasattr(g, 'metrics'):
+        g.metrics.update(mode=mode, model=MODEL, preprocess_ms=round((time.perf_counter()-preprocessing_start)*1000, 2))
+    model_start = time.perf_counter()
     response = Groq(
         api_key=os.environ['GROQ_API_KEY'],
         timeout=55
@@ -149,6 +173,12 @@ def analyze(mode, frame, question=''):
         temperature=0,
     )
 
+    if has_request_context() and hasattr(g, 'metrics'):
+        g.metrics['model_ms'] = round((time.perf_counter()-model_start)*1000, 2)
+        usage = getattr(response, 'usage', None)
+        if usage:
+            g.metrics.update(prompt_tokens=getattr(usage, 'prompt_tokens', None), completion_tokens=getattr(usage, 'completion_tokens', None))
+        g.metrics['nonempty_output'] = bool((response.choices[0].message.content or '').strip())
     return (
         response.choices[0].message.content or ''
     ).strip()
@@ -169,6 +199,7 @@ def analyze_http():
     frame = payload.get('frame')
     question = payload.get('question', '')
     req_id = str(payload.get('request_id') or uuid.uuid4().hex)[:128]
+    g.metrics.update(request_id=req_id, mode=mode if mode in ('read', 'ask') else 'invalid', model=MODEL)
     if mode not in ('read', 'ask') or not isinstance(frame, str) or not isinstance(question, str):
         return jsonify(error='Invalid mode, frame, or question', request_id=req_id), 400
     try:
