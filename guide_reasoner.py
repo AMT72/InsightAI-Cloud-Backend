@@ -1,8 +1,10 @@
 
 import os
 import logging
+import time
+import uuid
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, g
 from openai import OpenAI
 
 guide_bp = Blueprint("guide_bp", __name__)
@@ -113,6 +115,9 @@ Return only the final spoken instruction.
 @guide_bp.post("/guide/reason")
 def guide_reason():
     data = request.get_json(silent=True)
+    g.metrics.update(mode="guide", model=MODEL)
+    if isinstance(data, dict):
+        g.metrics.update(request_id=str(data.get("request_id") or uuid.uuid4().hex)[:128], direct_mode=data.get("direct_mode") is True)
 
     if not isinstance(data, dict):
         return jsonify(error="Expected JSON object"), 400
@@ -135,6 +140,7 @@ def guide_reason():
         return jsonify(error="OpenRouter key not configured"), 503
 
     try:
+        preprocessing_start = time.perf_counter()
         direct_mode = data.get("direct_mode") is True
 
         prompt = (
@@ -150,6 +156,8 @@ def guide_reason():
             max_retries=0,
         )
 
+        g.metrics["preprocess_ms"] = round((time.perf_counter()-preprocessing_start)*1000, 2)
+        model_start = time.perf_counter()
         response = client.chat.completions.create(
             model=MODEL,
             messages=[
@@ -172,10 +180,15 @@ def guide_reason():
             max_tokens=60,
         )
 
+        g.metrics["model_ms"] = round((time.perf_counter()-model_start)*1000, 2)
+        usage = getattr(response, "usage", None)
+        if usage:
+            g.metrics.update(prompt_tokens=getattr(usage, "prompt_tokens", None), completion_tokens=getattr(usage, "completion_tokens", None))
         answer = (
             response.choices[0].message.content or ""
         ).strip()
 
+        g.metrics["nonempty_output"] = bool(answer)
         if not answer:
             raise ValueError("Empty model response")
 
