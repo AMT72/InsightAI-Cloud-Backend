@@ -137,11 +137,11 @@ def guide_reason():
     try:
         direct_mode = data.get("direct_mode") is True
 
-prompt = (
-    build_direct_guide_prompt(memory)
-    if direct_mode
-    else build_guide_prompt(scene, memory)
-)
+        prompt = (
+            build_direct_guide_prompt(memory)
+            if direct_mode
+            else build_guide_prompt(scene, memory)
+        )
 
         client = OpenAI(
             api_key=api_key,
