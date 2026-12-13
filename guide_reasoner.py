@@ -103,6 +103,7 @@ Good examples:
 "No visible obstacles. Continue cautiously."
 "Wall ahead. Turn right."
 "Stop. Stairs ahead."
+"Continue straight, path is clear."
 
 Return only the final spoken instruction.
 """.strip()
