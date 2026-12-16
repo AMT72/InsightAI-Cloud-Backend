@@ -115,7 +115,7 @@ Return only the final spoken instruction.
 @guide_bp.post("/guide/reason")
 def guide_reason():
     data = request.get_json(silent=True)
-    g.metrics.update(mode="guide", model=MODEL)
+    g.metrics.update(mode="guide", model=MODEL, retry_count=0)
     if isinstance(data, dict):
         g.metrics.update(request_id=str(data.get("request_id") or uuid.uuid4().hex)[:128], direct_mode=data.get("direct_mode") is True)
 
@@ -183,7 +183,8 @@ def guide_reason():
         g.metrics["model_ms"] = round((time.perf_counter()-model_start)*1000, 2)
         usage = getattr(response, "usage", None)
         if usage:
-            g.metrics.update(prompt_tokens=getattr(usage, "prompt_tokens", None), completion_tokens=getattr(usage, "completion_tokens", None))
+            g.metrics.update(prompt_tokens=getattr(usage, "prompt_tokens", None), completion_tokens=getattr(usage, "completion_tokens", None), total_tokens=getattr(usage, "total_tokens", None))
+        g.metrics["model"] = getattr(response, "model", None) or MODEL
         answer = (
             response.choices[0].message.content or ""
         ).strip()
@@ -200,6 +201,7 @@ def guide_reason():
         )
 
     except Exception as exc:
+        g.metrics.update(upstream_status=getattr(exc, "status_code", None), upstream_timeout=int("timeout" in type(exc).__name__.lower()))
         logging.exception("Claude Guide reasoning failed")
 
         # Short diagnostic so the app log shows the real cause (invalid key, no credits, model error...).
@@ -211,3 +213,4 @@ def guide_reason():
                 f"{str(exc)[:200]}"
             ),
         ), 502
+
