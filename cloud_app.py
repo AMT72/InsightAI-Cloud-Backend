@@ -79,11 +79,40 @@ def metrics_begin():
     if request.path in ('/analyze', '/guide/reason'):
         g.metrics_start = time.perf_counter()
         g.metrics = {'request_id': uuid.uuid4().hex, 'endpoint': request.path}
+        # Linux Render process, not the remote inference hardware.
+        g.metrics_cpu_start = time.process_time()
+        stop = threading.Event()
+        peak = []
+        def sample_rss():
+            try:
+                with open('/proc/self/status') as f:
+                    for line in f:
+                        if line.startswith('VmRSS:'):
+                            value = int(line.split()[1]) / 1024
+                            if not peak or value > peak[0]: peak[:] = [value]
+                            break
+            except (OSError, ValueError, IndexError):
+                pass
+        def monitor():
+            while not stop.wait(0.05): sample_rss()
+        sample_rss()
+        thread = threading.Thread(target=monitor, daemon=True)
+        g.metrics_monitor = (stop, thread, peak, sample_rss)
+        thread.start()
 
 @app.after_request
 def metrics_end(response):
     if hasattr(g, 'metrics_start'):
         metrics = dict(g.metrics, server_ms=round((time.perf_counter()-g.metrics_start)*1000, 2), http_status=response.status_code)
+        stop, thread, peak, sample_rss = g.metrics_monitor
+        stop.set()
+        thread.join(timeout=0.1)
+        sample_rss()
+        if peak: metrics['peak_ram_mb'] = round(peak[0], 2)
+        elapsed = time.perf_counter() - g.metrics_start
+        if elapsed > 0: metrics['cpu_pct'] = round(100 * (time.process_time() - g.metrics_cpu_start) / elapsed / (os.cpu_count() or 1), 2)
+        for key, header in {'model':'Model','prompt_tokens':'Input-Tokens','completion_tokens':'Output-Tokens','total_tokens':'Total-Tokens','peak_ram_mb':'Peak-Ram-Mb','cpu_pct':'Cpu-Pct','upstream_status':'Upstream-Status','upstream_timeout':'Upstream-Timeout','retry_count':'Retry-Count'}.items():
+            if metrics.get(key) is not None: response.headers['X-Insight-'+header] = str(metrics[key])
         logging.info('INSIGHT_METRICS %s', json.dumps(metrics))
         response.headers['X-Insight-Server-Ms'] = str(metrics['server_ms'])
         if 'model_ms' in metrics:
@@ -177,7 +206,8 @@ def analyze(mode, frame, question=''):
         g.metrics['model_ms'] = round((time.perf_counter()-model_start)*1000, 2)
         usage = getattr(response, 'usage', None)
         if usage:
-            g.metrics.update(prompt_tokens=getattr(usage, 'prompt_tokens', None), completion_tokens=getattr(usage, 'completion_tokens', None))
+            g.metrics.update(prompt_tokens=getattr(usage, 'prompt_tokens', None), completion_tokens=getattr(usage, 'completion_tokens', None), total_tokens=getattr(usage, 'total_tokens', None))
+        g.metrics['model'] = getattr(response, 'model', None) or MODEL
         g.metrics['nonempty_output'] = bool((response.choices[0].message.content or '').strip())
     return (
         response.choices[0].message.content or ''
@@ -208,6 +238,7 @@ def analyze_http():
     except (ValueError, base64.binascii.Error) as exc:
         return jsonify(error=str(exc), request_id=req_id), 400
     except Exception as exc:
+        g.metrics.update(upstream_status=getattr(exc, 'status_code', None), upstream_timeout=int('timeout' in type(exc).__name__.lower()))
         logging.exception('HTTP inference failed request_id=%s', req_id)
         return jsonify(error=f'Cloud analysis failed ({type(exc).__name__}). Check Render logs.', request_id=req_id), 502
 
